@@ -1,0 +1,82 @@
+{% extends 'shared/_app_base.html.twig' %}
+{% block title %}Laisser un avis — Chatbot Ventes{% endblock %}
+
+{% block app_content %}
+<div class="app-topbar">
+    <h1>✍️ Laisser un avis</h1>
+</div>
+
+<div class="sentiment-page" style="max-width: 560px;">
+    {% if not produitsDisponibles %}
+        <div class="alert alert-error">
+            Impossible de récupérer la liste des produits (le service Flask est peut-être hors ligne).
+            Réessayez dans un instant.
+        </div>
+    {% endif %}
+
+    <form method="post" action="{{ path('app_avis_creer') }}">
+        <div class="field">
+            <label for="produit_search">Produit concerné</label>
+            <input type="text" id="produit_search" list="produits-list" placeholder="Tapez pour rechercher..." autocomplete="off" required>
+            <datalist id="produits-list">
+                {% for p in produits %}
+                    <option data-id="{{ p.id }}" data-categorie="{{ p.categorie }}" value="{{ p.nom }}">{{ p.categorie }}</option>
+                {% endfor %}
+            </datalist>
+            <input type="hidden" name="produit_id" id="produit_id">
+            <input type="hidden" name="produit_nom" id="produit_nom">
+            <input type="hidden" name="categorie" id="categorie">
+        </div>
+
+        <div class="field">
+            <label>Votre note</label>
+            <div class="star-rating">
+                {% for i in [5, 4, 3, 2, 1] %}
+                    <input type="radio" id="star{{ i }}" name="note" value="{{ i }}" {{ i == 5 ? 'checked' : '' }}>
+                    <label for="star{{ i }}" title="{{ i }} étoile{{ i > 1 ? 's' : '' }}">★</label>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="field">
+            <label for="commentaire">Votre commentaire</label>
+            <textarea name="commentaire" id="commentaire" rows="4" placeholder="Qu'avez-vous pensé de ce produit ?" required minlength="5" style="width:100%; padding:12px 14px; background:var(--ink-700); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text-primary); font-family:inherit; font-size:14px; resize:vertical;"></textarea>
+        </div>
+
+        <button class="btn-primary" type="submit" style="width:auto; padding:12px 28px;">Publier mon avis</button>
+    </form>
+
+    <p style="font-size:12.5px; color:var(--text-muted); margin-top:16px;">
+        Votre commentaire est analysé automatiquement (positif/neutre/négatif) et apparaît immédiatement
+        dans le tableau de bord "Avis Clients".
+    </p>
+</div>
+{% endblock %}
+
+{% block javascripts %}
+<script>
+    // Relie le champ de recherche texte (datalist) aux champs cachés id/nom/catégorie
+    const search = document.getElementById('produit_search');
+    const options = document.getElementById('produits-list').options;
+
+    search.addEventListener('input', () => {
+        for (const opt of options) {
+            if (opt.value === search.value) {
+                document.getElementById('produit_id').value = opt.dataset.id;
+                document.getElementById('produit_nom').value = opt.value;
+                document.getElementById('categorie').value = opt.dataset.categorie;
+                return;
+            }
+        }
+        document.getElementById('produit_id').value = '';
+    });
+
+    document.querySelector('form').addEventListener('submit', (e) => {
+        if (!document.getElementById('produit_id').value) {
+            e.preventDefault();
+            alert('Merci de choisir un produit dans la liste proposée (tapez puis sélectionnez une suggestion).');
+            search.focus();
+        }
+    });
+</script>
+{% endblock %}
