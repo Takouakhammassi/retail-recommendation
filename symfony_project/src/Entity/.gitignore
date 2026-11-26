@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+**/venv/
+**/.venv/
+.env
+.env.dev
+.env.local
+.ipynb_checkpoints/
+.vscode/
+.DS_Store  
+*.safetensors
+
