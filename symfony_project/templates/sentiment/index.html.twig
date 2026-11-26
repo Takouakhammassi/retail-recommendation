@@ -1,0 +1,101 @@
+{% extends 'shared/_app_base.html.twig' %}
+{% block title %}Avis Clients — Chatbot Ventes{% endblock %}
+
+{% block app_content %}
+<div class="app-topbar">
+    <h1>💬 Avis Clients — Analyse de sentiment</h1>
+</div>
+
+{% if not available %}
+<div class="sentiment-page">
+    <div class="sentiment-empty">
+        <div class="glyph">🤖💤</div>
+        <p><b>L'analyse de sentiment n'est pas disponible pour le moment.</b></p>
+        <p style="font-size:13px; max-width:420px; margin:8px auto 0;">{{ reason }}</p>
+        <p style="font-size:12.5px; margin-top:14px;">
+            Vérifiez que Flask tourne bien et que le modèle <code>sentiment_camembert_finetune</code>
+            a été placé dans <code>flask_app/models/</code> (généré par le notebook
+            <code>SentimentAnalysis_FineTuning.ipynb</code>).
+        </p>
+        <a href="{{ path('app_avis_nouveau') }}" class="btn-primary" style="width:auto; padding:10px 20px; text-decoration:none; display:inline-block; margin-top:18px;">
+            ✍️ Laisser le premier avis
+        </a>
+    </div>
+</div>
+{% else %}
+<div class="sentiment-page">
+
+    <div class="avis-actions">
+        <a href="{{ path('app_avis_nouveau') }}" class="btn-primary" style="width:auto; padding:10px 20px; text-decoration:none; display:inline-block;">
+            ✍️ Laisser un avis
+        </a>
+    </div>
+
+    {% if totalLive is defined and totalLive > 0 %}
+        <p style="font-size:12.5px; color:var(--success); margin:-10px 0 18px;">
+            ✓ Dont {{ totalLive }} avis déposé{{ totalLive > 1 ? 's' : '' }} en direct par les utilisateurs de l'application.
+        </p>
+    {% endif %}
+
+    <div class="card-grid" style="padding:0; margin-bottom: 8px;">
+        <div class="info-card">
+            <div class="k">{{ global.total }}</div>
+            <div class="l">Avis analysés</div>
+        </div>
+        <div class="info-card">
+            <div class="k">{{ global.total > 0 ? (global.positif / global.total * 100)|round : 0 }}%</div>
+            <div class="l">Avis positifs</div>
+        </div>
+        <div class="info-card">
+            <div class="k">{{ global.note_moyenne ?? '—' }}/5</div>
+            <div class="l">Note moyenne</div>
+        </div>
+    </div>
+
+    <div class="sentiment-legend" style="margin-top:22px;">
+        <span><i class="dot dot-positif"></i> Positif</span>
+        <span><i class="dot dot-neutre"></i> Neutre</span>
+        <span><i class="dot dot-negatif"></i> Négatif</span>
+    </div>
+
+    <div class="section-title">Sentiment par catégorie de produit</div>
+
+    {% for cat, stats in parCategorie %}
+        {% set pctPositif = stats.total > 0 ? (stats.positif / stats.total * 100) : 0 %}
+        {% set pctNeutre = stats.total > 0 ? (stats.neutre / stats.total * 100) : 0 %}
+        {% set pctNegatif = stats.total > 0 ? (stats.négatif / stats.total * 100) : 0 %}
+        <div class="category-row">
+            <div class="cat-head">
+                <span class="name">{{ cat }}</span>
+                <span class="meta">{{ stats.total }} avis · note moyenne {{ stats.note_moyenne ?? '—' }}/5</span>
+            </div>
+            <div class="sentiment-bar">
+                <div class="seg-positif" style="width: {{ pctPositif }}%;"></div>
+                <div class="seg-neutre" style="width: {{ pctNeutre }}%;"></div>
+                <div class="seg-negatif" style="width: {{ pctNegatif }}%;"></div>
+            </div>
+            <div class="meta" style="font-size:11.5px;">
+                {{ stats.positif }} positifs · {{ stats.neutre }} neutres · {{ stats.négatif }} négatifs
+            </div>
+        </div>
+    {% endfor %}
+
+    <div class="section-title">⚠️ Avis négatifs à traiter en priorité</div>
+
+    {% if avisNegatifs is empty %}
+        <p style="color:var(--text-muted); font-size:13.5px;">Aucun avis négatif détecté avec une forte confiance — bon signe !</p>
+    {% else %}
+        {% for avis in avisNegatifs %}
+            <div class="review-card">
+                <div class="review-head">
+                    <span><b>{{ avis.Nom_Produit }}</b></span>
+                    <span class="badge-note">{{ avis.Note }}/5 · confiance {{ (avis.confiance * 100)|round }}%</span>
+                </div>
+                <p>{{ avis.Commentaire }}</p>
+            </div>
+        {% endfor %}
+    {% endif %}
+
+</div>
+{% endif %}
+{% endblock %}

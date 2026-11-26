@@ -126,6 +126,9 @@ def scores_produits_temps_reel():
     return agg['score_qualite'].rename('score_qualite'), score_sentiment.rename('score_sentiment')
 
 
+# ============================================================
+# Fonctions de réponse dynamiques (identiques au notebook de modélisation)
+# ============================================================
 def rep_meilleurs_produits(text):
     score_qualite_live, _ = scores_produits_temps_reel()
     if score_qualite_live.empty:
@@ -136,9 +139,55 @@ def rep_meilleurs_produits(text):
     return f"Nos produits les mieux notés en ce moment (note fiable, avis historiques + avis déposés dans l'app) sont : {liste}."
 
 
+def rep_magasins_disponibles(text):
+    villes = sorted(magasins_df['Ville'].unique())
+    return f"Nous avons {len(magasins_df)} magasins, situés à : " + ", ".join(villes) + "."
+
+
+def rep_meilleur_magasin(text):
+    ca_par_magasin = ventes_df.groupby('Nom_Magasin')['Montant_Vente'].sum()
+    top = ca_par_magasin.idxmax()
+    ca = ca_par_magasin.max()
+    return f"Notre magasin le plus performant est {top}, avec {ca:,.0f} € de chiffre d'affaires."
+
+
+def rep_remise_disponible(text):
+    moy = ventes_df['Remise'].mean() * 100
+    maxi = ventes_df['Remise'].max() * 100
+    return f"La remise moyenne appliquée est de {moy:.1f} %, avec des promotions allant jusqu'à {maxi:.0f} %."
+
+
+def rep_profil_clients(text):
+    nb = len(clients_df)
+    age_moy = clients_df['Age'].mean()
+    top_villes = clients_df['Ville'].value_counts().head(3).index.tolist()
+    return f"Nous avons {nb} clients, d'âge moyen {age_moy:.0f} ans, principalement à {', '.join(top_villes)}."
+
+
+def rep_livraison(text):
+    return "Nous livrons partout en France sous 2 à 5 jours ouvrés."
+
+
+def rep_paiement(text):
+    return "Nous acceptons la carte bancaire, PayPal, et le paiement en 3x sans frais."
+
+
+def rep_retour(text):
+    return "Vous disposez de 14 jours pour retourner un article, remboursement sous 5 jours après réception du colis."
+
+
+def rep_contact(text):
+    return "Vous pouvez nous contacter au 01 23 45 67 89 ou par email à contact@monentreprise.com."
+
+
 # ============================================================
 # Routes
 # ============================================================
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok", "sentiment_enabled": SENTIMENT_ENABLED, "reco_enabled": RECO_ENABLED})
+
+
 @app.route("/recommandations", methods=["POST"])
 def recommandations():
     """Recommandations personnalisées. Body: {"produits_ids": ["P001", ...], "top_n": 5}
