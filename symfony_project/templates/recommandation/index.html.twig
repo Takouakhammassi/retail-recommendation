@@ -1,0 +1,68 @@
+{% extends 'shared/_app_base.html.twig' %}
+{% block title %}Recommandé pour vous — Chatbot Ventes{% endblock %}
+
+{% block app_content %}
+<div class="app-topbar">
+    <h1>✨ Recommandé pour vous</h1>
+</div>
+
+{% if not available %}
+<div class="sentiment-page">
+    <div class="sentiment-empty">
+        <div class="glyph">🤖💤</div>
+        <p><b>Les recommandations ne sont pas disponibles pour le moment.</b></p>
+        <p style="font-size:13px; max-width:420px; margin:8px auto 0;">{{ reason }}</p>
+    </div>
+</div>
+{% else %}
+<div class="sentiment-page">
+
+    {% if personnalise %}
+        <p style="font-size:13px; color:var(--text-muted); margin-bottom:24px;">
+            Basé sur vos {{ nombreAvisDeposes }} avis déposé{{ nombreAvisDeposes > 1 ? 's' : '' }}.
+            Plus vous laissez d'avis, plus vos recommandations s'affinent et se diversifient.
+        </p>
+    {% else %}
+        <div class="alert" style="background:rgba(91,95,239,0.1); border:1px solid rgba(91,95,239,0.3); color:var(--indigo-soft);">
+            💡 Vous n'avez pas encore laissé d'avis — voici en attendant nos produits les mieux notés.
+            <a href="{{ path('app_avis_nouveau') }}" style="color:var(--amber); font-weight:600;">Laissez votre premier avis</a>
+            pour des recommandations personnalisées.
+        </div>
+    {% endif %}
+
+    <div class="reco-grid">
+        {% for p in recommandations %}
+            <div class="reco-card">
+                <div class="reco-card-top">
+                    <span class="reco-category">{{ p.Catégorie }}</span>
+                    {% if p.score_final is defined %}
+                        <span class="reco-score" title="Score de recommandation global">{{ (p.score_final * 100)|round }}%</span>
+                    {% endif %}
+                </div>
+                <div class="reco-name">{{ p.Nom_Produit }}</div>
+                {% set prixKey = p['Prix_EUR'] is defined ? 'Prix_EUR' : 'Prix' %}
+                <div class="reco-price">{{ p[prixKey]|number_format(2, ',', ' ') }} €</div>
+
+                <div class="reco-meta">
+                    {% if p.similarite is defined %}
+                        <span title="Ressemblance avec vos avis">🎯 {{ (p.similarite * 100)|round }}% pertinent</span>
+                    {% endif %}
+                    {% if p.score_qualite is defined %}
+                        <span title="Note fiable (tient compte du nombre d'avis)">⭐ {{ (p.score_qualite * 5)|round(1) }}/5</span>
+                    {% endif %}
+                    {% if p.score_sentiment is defined %}
+                        <span title="Ton des commentaires clients">
+                            {{ p.score_sentiment >= 0.6 ? '😊' : (p.score_sentiment <= 0.4 ? '😕' : '😐') }}
+                            {{ (p.score_sentiment * 100)|round }}% positif
+                        </span>
+                    {% endif %}
+                </div>
+            </div>
+        {% else %}
+            <p style="color:var(--text-muted);">Aucune recommandation disponible pour le moment.</p>
+        {% endfor %}
+    </div>
+
+</div>
+{% endif %}
+{% endblock %}

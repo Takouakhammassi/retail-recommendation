@@ -59,7 +59,103 @@ PRIX_COL = "Prix_EUR" if "Prix_EUR" in produits_df.columns else "Prix"
 print(f"ℹ️  Colonne de prix détectée : {PRIX_COL}")
 
 # ============================================================
+# Connexion directe à la base MySQL (même base que Symfony) pour lire les
+# avis déposés en direct dans l'application — permet de recalculer les
+# scores qualité/sentiment automatiquement, à chaque requête, sans jamais
+# avoir besoin de relancer Flask ni de toucher au code. C'est ce qui rend
+# la fonctionnalité utilisable par un utilisateur final non technique.
+#
+# ⚠️ Remplacez DATABASE_URL_FLASK par la valeur de votre DATABASE_URL
+# Symfony (fichier symfony_project/.env.local), juste convertie au format
+# SQLAlchemy (retirez le "?serverVersion=..." final, gardez le reste).
+# ============================================================
+from sqlalchemy import create_engine, text
+
+DATABASE_URL_FLASK = "mysql+pymysql://root:@127.0.0.1:3306/chatbot_ventes"
+db_engine = None
+try:
+    db_engine = create_engine(DATABASE_URL_FLASK)
+    with db_engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    print("✅ Connexion MySQL établie — les avis en direct seront pris en compte automatiquement.")
+except Exception as e:
+    print(f"⚠️  Connexion MySQL impossible ({e}) — seuls les avis historiques (Excel) seront utilisés.")
+    db_engine = None
+
+
+def charger_avis_live():
+    """Lit la table `avis` (créée par Symfony/Doctrine) directement dans MySQL."""
+    if db_engine is None:
+        return pd.DataFrame(columns=['produit_id', 'note', 'sentiment'])
+    try:
+        query = "SELECT produit_id, note, sentiment FROM avis WHERE sentiment IS NOT NULL"
+        return pd.read_sql(query, db_engine)
+    except Exception as e:
+        print(f"⚠️  Lecture des avis en direct impossible ({e})")
+        return pd.DataFrame(columns=['produit_id', 'note', 'sentiment'])
+
+
+def scores_produits_temps_reel():
+    """Fusionne avis historiques (Excel, déjà en mémoire) + avis en direct
+    (MySQL) -> recalcul complet à chaque appel. C'est CETTE fonction qui rend
+    tout automatique : aucune intervention humaine nécessaire pour que les
+    nouveaux avis comptent, ni dans les recommandations ni dans le chatbot."""
+    historique = pd.DataFrame(columns=['produit_id', 'note', 'sentiment'])
+    if SENTIMENT_ENABLED and 'sentiment' in feedback_df.columns:
+        historique = feedback_df[['Produit_ID', 'Note', 'sentiment']].rename(
+            columns={'Produit_ID': 'produit_id', 'Note': 'note'}
+        )
+
+    live = charger_avis_live()
+    tous = pd.concat([historique, live], ignore_index=True).dropna(subset=['sentiment'])
+
+    if tous.empty:
+        return pd.Series(dtype=float, name='score_qualite'), pd.Series(dtype=float, name='score_sentiment')
+
+    agg = tous.groupby('produit_id').agg(note_moyenne=('note', 'mean'), nb_avis=('note', 'count'))
+    C = agg['note_moyenne'].mean()
+    m = agg['nb_avis'].quantile(0.5) or 1
+    agg['score_qualite'] = agg.apply(
+        lambda r: ((r['nb_avis'] / (r['nb_avis'] + m)) * r['note_moyenne'] + (m / (r['nb_avis'] + m)) * C) / 5,
+        axis=1,
+    )
+
+    sentiment_num = tous['sentiment'].map({'positif': 1.0, 'neutre': 0.5, 'négatif': 0.0})
+    score_sentiment = tous.assign(sentiment_num=sentiment_num).groupby('produit_id')['sentiment_num'].mean()
+
+    return agg['score_qualite'].rename('score_qualite'), score_sentiment.rename('score_sentiment')
+
+
+def rep_meilleurs_produits(text):
+    score_qualite_live, _ = scores_produits_temps_reel()
+    if score_qualite_live.empty:
+        return "Pas encore assez d'avis pour établir un classement fiable."
+    df = produits_df.merge(score_qualite_live, left_on='Produit_ID', right_index=True, how='inner')
+    top3 = df.sort_values('score_qualite', ascending=False).head(3)
+    liste = ", ".join(top3['Nom_Produit'].tolist())
+    return f"Nos produits les mieux notés en ce moment (note fiable, avis historiques + avis déposés dans l'app) sont : {liste}."
+
+
+# ============================================================
 # Routes
 # ============================================================
+@app.route("/recommandations", methods=["POST"])
+def recommandations():
+    """Recommandations personnalisées. Body: {"produits_ids": ["P001", ...], "top_n": 5}
+    Liste vide ou absente -> fallback 'meilleurs produits' (cold start)."""
+    if not RECO_ENABLED:
+        return jsonify({"error": "Le système de recommandation n'est pas chargé."}), 503
+
+    data = request.get_json(silent=True) or {}
+    produits_ids = data.get("produits_ids", [])
+    top_n = int(data.get("top_n", 5))
+
+    try:
+        resultats = calculer_recommandations(produits_ids, top_n=top_n)
+        return jsonify({"recommandations": resultats, "personnalise": len(produits_ids) > 0})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5005, debug=True)
