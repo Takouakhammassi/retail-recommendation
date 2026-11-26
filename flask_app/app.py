@@ -58,6 +58,26 @@ print(f"✅ Prêt : {len(faq_questions)} questions FAQ, {len(produits_df)} produ
 PRIX_COL = "Prix_EUR" if "Prix_EUR" in produits_df.columns else "Prix"
 print(f"ℹ️  Colonne de prix détectée : {PRIX_COL}")
 
+def predire_sentiment(texte: str):
+    """Renvoie (sentiment, confiance). Nécessite SENTIMENT_ENABLED=True."""
+    encoding = sentiment_tokenizer(
+        str(texte)[:512], truncation=True, padding="max_length", max_length=128, return_tensors="pt"
+    )
+    with torch.no_grad():
+        outputs = sentiment_model(**encoding)
+        probs = F.softmax(outputs.logits, dim=1)[0]
+
+    proba_negatif, proba_positif = probs[0].item(), probs[1].item()
+    confiance = max(proba_negatif, proba_positif)
+
+    if confiance < SEUIL_CONFIANCE_SENTIMENT:
+        sentiment = "neutre"
+    else:
+        sentiment = "positif" if proba_positif > proba_negatif else "négatif"
+
+    return sentiment, round(confiance, 3)
+
+
 # ============================================================
 # Connexion directe à la base MySQL (même base que Symfony) pour lire les
 # avis déposés en direct dans l'application — permet de recalculer les
@@ -129,6 +149,43 @@ def scores_produits_temps_reel():
 # ============================================================
 # Fonctions de réponse dynamiques (identiques au notebook de modélisation)
 # ============================================================
+def rep_prix_produit(text):
+    for _, row in produits_df.iterrows():
+        if row['Nom_Produit'].lower() in text:
+            return f"Le prix de {row['Nom_Produit']} est de {row[PRIX_COL]:.2f} €."
+    return "Je n'ai pas trouvé ce produit, pouvez-vous préciser son nom exact ?"
+
+
+def rep_produit_moins_cher(text):
+    row = produits_df.loc[produits_df[PRIX_COL].idxmin()]
+    return f"Le produit le moins cher est {row['Nom_Produit']} ({row['Catégorie']}) à {row[PRIX_COL]:.2f} €."
+
+
+def rep_produit_plus_cher(text):
+    row = produits_df.loc[produits_df[PRIX_COL].idxmax()]
+    return f"Le produit le plus cher est {row['Nom_Produit']} ({row['Catégorie']}) à {row[PRIX_COL]:.2f} €."
+
+
+def rep_categories_disponibles(text):
+    cats = sorted(produits_df['Catégorie'].unique())
+    return "Nos catégories de produits sont : " + ", ".join(cats) + "."
+
+
+def rep_produits_categorie(text):
+    for cat in produits_df['Catégorie'].unique():
+        if cat.lower() in text:
+            noms = produits_df[produits_df['Catégorie'] == cat]['Nom_Produit'].head(5).tolist()
+            return f"Voici quelques produits de la catégorie {cat} : " + ", ".join(noms) + "."
+    return "Quelle catégorie vous intéresse ? (Informatique, Jeux, Électronique, Accessoires, Maison...)"
+
+
+def rep_produit_plus_vendu(text):
+    ventes_par_produit = ventes_df.groupby('Nom_Produit')['Quantite'].sum()
+    top = ventes_par_produit.idxmax()
+    qte = ventes_par_produit.max()
+    return f"Notre produit le plus vendu est {top}, avec {qte} unités vendues."
+
+
 def rep_meilleurs_produits(text):
     score_qualite_live, _ = scores_produits_temps_reel()
     if score_qualite_live.empty:
@@ -155,6 +212,38 @@ def rep_remise_disponible(text):
     moy = ventes_df['Remise'].mean() * 100
     maxi = ventes_df['Remise'].max() * 100
     return f"La remise moyenne appliquée est de {moy:.1f} %, avec des promotions allant jusqu'à {maxi:.0f} %."
+
+
+def rep_marque_produit(text):
+    for m in produits_df['Marque'].unique():
+        if m.lower() in text:
+            noms = produits_df[produits_df['Marque'] == m]['Nom_Produit'].head(5).tolist()
+            return f"Voici nos produits de la marque {m} : " + ", ".join(noms) + "."
+    marques = sorted(produits_df['Marque'].unique())[:10]
+    return "Parmi nos marques disponibles : " + ", ".join(marques) + "..."
+
+
+def rep_note_produit(text):
+    score_qualite_live, score_sentiment_live = scores_produits_temps_reel()
+    for _, row in produits_df.iterrows():
+        if row['Nom_Produit'].lower() in text:
+            pid = row['Produit_ID']
+            if pid not in score_qualite_live.index:
+                return f"Nous n'avons pas encore d'avis clients sur {row['Nom_Produit']}."
+
+            note_5 = score_qualite_live[pid] * 5
+            base = f"{row['Nom_Produit']} a une note (fiable, incluant les avis en direct) de {note_5:.1f}/5."
+
+            if pid in score_sentiment_live.index:
+                pct_positif = score_sentiment_live[pid] * 100
+                if pct_positif >= 60:
+                    base += f" Le ton des commentaires est majoritairement positif ({pct_positif:.0f}%)."
+                elif pct_positif <= 40:
+                    base += f" Le ton des commentaires est majoritairement négatif ({100 - pct_positif:.0f}%)."
+                else:
+                    base += " Les avis sont partagés, sans tendance nette."
+            return base
+    return "De quel produit parlez-vous ? Précisez son nom exact."
 
 
 def rep_profil_clients(text):
@@ -186,6 +275,15 @@ def rep_contact(text):
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok", "sentiment_enabled": SENTIMENT_ENABLED, "reco_enabled": RECO_ENABLED})
+
+
+@app.route("/produits", methods=["GET"])
+def liste_produits():
+    """Liste des produits, utilisée par le formulaire 'Laisser un avis' côté Symfony."""
+    produits = produits_df[['Produit_ID', 'Nom_Produit', 'Catégorie']].rename(
+        columns={'Produit_ID': 'id', 'Nom_Produit': 'nom', 'Catégorie': 'categorie'}
+    )
+    return jsonify(produits.to_dict(orient='records'))
 
 
 @app.route("/recommandations", methods=["POST"])
