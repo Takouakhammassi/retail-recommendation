@@ -58,6 +58,34 @@ print(f"✅ Prêt : {len(faq_questions)} questions FAQ, {len(produits_df)} produ
 PRIX_COL = "Prix_EUR" if "Prix_EUR" in produits_df.columns else "Prix"
 print(f"ℹ️  Colonne de prix détectée : {PRIX_COL}")
 
+# ============================================================
+# Modèle d'analyse de sentiment (CamemBERT fine-tuné, généré par
+# SentimentAnalysis_FineTuning.ipynb). Chargement tolérant : si le modèle
+# n'est pas encore téléchargé, cette fonctionnalité reste désactivée sans
+# empêcher le reste de l'API (chat) de fonctionner.
+# ============================================================
+SENTIMENT_MODEL_DIR = os.path.join(MODELS_DIR, "sentiment_camembert_finetune")
+SEUIL_CONFIANCE_SENTIMENT = 0.65
+SENTIMENT_ENABLED = False
+
+try:
+    from transformers import AutoTokenizer, AutoModelForSequenceClassification
+    import torch.nn.functional as F
+
+    if os.path.isdir(SENTIMENT_MODEL_DIR):
+        print("⏳ Chargement du modèle de sentiment (CamemBERT fine-tuné)...")
+        sentiment_tokenizer = AutoTokenizer.from_pretrained(SENTIMENT_MODEL_DIR)
+        sentiment_model = AutoModelForSequenceClassification.from_pretrained(SENTIMENT_MODEL_DIR)
+        sentiment_model.eval()
+        SENTIMENT_ENABLED = True
+        print("✅ Modèle de sentiment chargé.")
+    else:
+        print(f"⚠️  Dossier {SENTIMENT_MODEL_DIR} introuvable — analyse de sentiment désactivée.")
+        print("   Exécutez SentimentAnalysis_FineTuning.ipynb puis placez le modèle dans ce dossier.")
+except Exception as e:
+    print(f"⚠️  Impossible de charger le modèle de sentiment ({e}) — fonctionnalité désactivée.")
+
+
 def predire_sentiment(texte: str):
     """Renvoie (sentiment, confiance). Nécessite SENTIMENT_ENABLED=True."""
     encoding = sentiment_tokenizer(
@@ -77,6 +105,15 @@ def predire_sentiment(texte: str):
 
     return sentiment, round(confiance, 3)
 
+
+# Pré-calcul du sentiment de tous les avis existants (fichier Excel historique)
+# au démarrage (évite de ré-analyser à chaque requête — ces avis-là ne changent pas).
+if SENTIMENT_ENABLED and len(feedback_df) > 0:
+    print("⏳ Analyse de sentiment des avis existants...")
+    resultats = feedback_df["Commentaire"].fillna("").apply(predire_sentiment)
+    feedback_df["sentiment"] = resultats.apply(lambda x: x[0])
+    feedback_df["sentiment_confiance"] = resultats.apply(lambda x: x[1])
+    print("✅ Sentiment pré-calculé pour", len(feedback_df), "avis.")
 
 # ============================================================
 # Connexion directe à la base MySQL (même base que Symfony) pour lire les
@@ -275,6 +312,85 @@ def rep_contact(text):
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok", "sentiment_enabled": SENTIMENT_ENABLED, "reco_enabled": RECO_ENABLED})
+
+
+@app.route("/sentiment", methods=["POST"])
+def sentiment_analyser():
+    """Analyse un texte quelconque à la volée."""
+    if not SENTIMENT_ENABLED:
+        return jsonify({"error": "Le modèle de sentiment n'est pas chargé."}), 503
+
+    data = request.get_json(silent=True)
+    if not data or "text" not in data or not data["text"].strip():
+        return jsonify({"error": "Le champ 'text' est requis."}), 400
+
+    try:
+        sentiment, confiance = predire_sentiment(data["text"])
+        return jsonify({"sentiment": sentiment, "confiance": confiance})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/sentiment/global", methods=["GET"])
+def sentiment_global():
+    """Vue d'ensemble du sentiment, toutes catégories confondues + détail par catégorie.
+    Utilisé par la page 'Avis Clients' de Symfony."""
+    if not SENTIMENT_ENABLED:
+        return jsonify({"error": "Le modèle de sentiment n'est pas chargé."}), 503
+
+    avis = feedback_df.merge(produits_df[['Produit_ID', 'Nom_Produit', 'Catégorie']], on='Produit_ID', how='left')
+
+    def repartition(sous_df):
+        counts = sous_df['sentiment'].value_counts()
+        total = len(sous_df)
+        return {
+            "positif": int(counts.get('positif', 0)),
+            "neutre": int(counts.get('neutre', 0)),
+            "négatif": int(counts.get('négatif', 0)),
+            "total": total,
+            "note_moyenne": round(sous_df['Note'].mean(), 2) if total else None,
+        }
+
+    par_categorie = {
+        cat: repartition(sous_df)
+        for cat, sous_df in avis.groupby('Catégorie')
+    }
+
+    pires_avis = (
+        avis[avis['sentiment'] == 'négatif']
+        .sort_values('sentiment_confiance', ascending=False)
+        .head(5)[['Nom_Produit', 'Commentaire', 'Note', 'sentiment_confiance']]
+        .rename(columns={'sentiment_confiance': 'confiance'})
+        .to_dict(orient='records')
+    )
+
+    return jsonify({
+        "global": repartition(avis),
+        "par_categorie": par_categorie,
+        "avis_negatifs_prioritaires": pires_avis,
+    })
+
+
+@app.route("/sentiment/produit/<produit_id>", methods=["GET"])
+def sentiment_produit(produit_id):
+    """Détail du sentiment pour un produit donné."""
+    if not SENTIMENT_ENABLED:
+        return jsonify({"error": "Le modèle de sentiment n'est pas chargé."}), 503
+
+    avis_produit = feedback_df[feedback_df['Produit_ID'] == produit_id]
+    if len(avis_produit) == 0:
+        return jsonify({"error": "Aucun avis pour ce produit."}), 404
+
+    counts = avis_produit['sentiment'].value_counts()
+    return jsonify({
+        "produit_id": produit_id,
+        "nombre_avis": len(avis_produit),
+        "note_moyenne": round(avis_produit['Note'].mean(), 2),
+        "positif": int(counts.get('positif', 0)),
+        "neutre": int(counts.get('neutre', 0)),
+        "négatif": int(counts.get('négatif', 0)),
+        "avis": avis_produit[['Commentaire', 'Note', 'sentiment']].to_dict(orient='records'),
+    })
 
 
 @app.route("/produits", methods=["GET"])
