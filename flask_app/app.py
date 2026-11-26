@@ -184,6 +184,79 @@ def scores_produits_temps_reel():
 
 
 # ============================================================
+# Système de recommandation (artefacts générés par
+# Systeme_Recommandation_Ventes.ipynb). Chargement tolérant, comme pour le
+# sentiment : si absent, la fonctionnalité se désactive proprement.
+# Seuls le vecteur de similarité (vectorizer/tfidf_matrix) viennent de ce
+# fichier — les scores qualité/sentiment, eux, sont maintenant recalculés en
+# direct par scores_produits_temps_reel() ci-dessus.
+# ============================================================
+RECO_ARTEFACTS_PATH = os.path.join(MODELS_DIR, "recommandation_artefacts.pkl")
+RECO_ENABLED = False
+
+try:
+    if os.path.isfile(RECO_ARTEFACTS_PATH):
+        with open(RECO_ARTEFACTS_PATH, "rb") as f:
+            reco_artefacts = pickle.load(f)
+        reco_vectorizer = reco_artefacts["vectorizer"]
+        reco_tfidf_matrix = reco_artefacts["tfidf_matrix"]
+        reco_id_to_row = reco_artefacts["id_to_row"]
+        RECO_ALPHA = reco_artefacts["alpha"]
+        RECO_BETA = reco_artefacts["beta"]
+        RECO_GAMMA = reco_artefacts["gamma"]
+        RECO_ENABLED = True
+        print(f"✅ Artefacts de recommandation chargés ({reco_tfidf_matrix.shape[0]} produits).")
+    else:
+        print(f"⚠️  {RECO_ARTEFACTS_PATH} introuvable — recommandations désactivées.")
+        print("   Exécutez Systeme_Recommandation_Ventes.ipynb puis placez le fichier dans ce dossier.")
+except Exception as e:
+    print(f"⚠️  Impossible de charger les artefacts de recommandation ({e}) — fonctionnalité désactivée.")
+
+
+def calculer_recommandations(produits_interet_ids, top_n=5):
+    """
+    produits_interet_ids : liste d'ID produits représentant le profil de la personne
+    (ex: produits sur lesquels elle a laissé un avis). Si vide, on retourne le
+    classement 'meilleurs produits' (cold start) plutôt qu'une liste vide.
+    """
+    import numpy as np
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    score_qualite_live, score_sentiment_live = scores_produits_temps_reel()
+
+    df = produits_df.copy()
+    df = df.merge(score_qualite_live, left_on='Produit_ID', right_index=True, how='left')
+    df = df.merge(score_sentiment_live, left_on='Produit_ID', right_index=True, how='left')
+    df['score_qualite'] = df['score_qualite'].fillna(0.5)
+    df['score_sentiment'] = df['score_sentiment'].fillna(0.5)
+
+    lignes = [reco_id_to_row[pid] for pid in produits_interet_ids if pid in reco_id_to_row]
+
+    if not lignes:
+        # Cold start : pas de profil exploitable -> meilleurs produits toutes catégories
+        df['score_final'] = RECO_BETA * df['score_qualite'] + RECO_GAMMA * df['score_sentiment']
+        df = df.sort_values('score_final', ascending=False).head(top_n)
+        return df[['Produit_ID', 'Nom_Produit', 'Catégorie', PRIX_COL, 'score_qualite', 'score_sentiment', 'score_final']].to_dict(orient='records')
+
+    profil = np.asarray(reco_tfidf_matrix[lignes].mean(axis=0))
+    similarites = cosine_similarity(profil, reco_tfidf_matrix)[0]
+    df['similarite'] = similarites
+
+    min_s, max_s = df['similarite'].min(), df['similarite'].max()
+    if max_s > min_s:
+        df['similarite'] = (df['similarite'] - min_s) / (max_s - min_s)
+
+    df['score_final'] = (
+        RECO_ALPHA * df['similarite'] + RECO_BETA * df['score_qualite'] + RECO_GAMMA * df['score_sentiment']
+    )
+
+    df = df[~df['Produit_ID'].isin(produits_interet_ids)]  # ne pas re-recommander ce qu'on connaît déjà
+    df = df.sort_values('score_final', ascending=False).head(top_n)
+
+    return df[['Produit_ID', 'Nom_Produit', 'Catégorie', PRIX_COL, 'similarite', 'score_qualite', 'score_sentiment', 'score_final']].to_dict(orient='records')
+
+
+# ============================================================
 # Fonctions de réponse dynamiques (identiques au notebook de modélisation)
 # ============================================================
 def rep_prix_produit(text):
@@ -306,9 +379,60 @@ def rep_contact(text):
     return "Vous pouvez nous contacter au 01 23 45 67 89 ou par email à contact@monentreprise.com."
 
 
+INTENT_HANDLERS = {
+    "prix_produit": rep_prix_produit,
+    "produit_moins_cher": rep_produit_moins_cher,
+    "produit_plus_cher": rep_produit_plus_cher,
+    "categories_disponibles": rep_categories_disponibles,
+    "produits_categorie": rep_produits_categorie,
+    "produit_plus_vendu": rep_produit_plus_vendu,
+    "meilleurs_produits": rep_meilleurs_produits,
+    "magasins_disponibles": rep_magasins_disponibles,
+    "meilleur_magasin": rep_meilleur_magasin,
+    "remise_disponible": rep_remise_disponible,
+    "marque_produit": rep_marque_produit,
+    "note_produit": rep_note_produit,
+    "profil_clients": rep_profil_clients,
+    "livraison": rep_livraison,
+    "paiement": rep_paiement,
+    "retour": rep_retour,
+    "contact": rep_contact,
+}
+
+
+def get_chatbot_response(user_input: str) -> str:
+    text = user_input.lower().strip()
+    if not text:
+        return "Pouvez-vous reformuler votre question ?"
+
+    emb = model.encode(text, convert_to_tensor=True)
+    scores = util.pytorch_cos_sim(emb, faq_embeddings)[0]
+    best_idx = scores.argmax().item()
+    best_score = scores[best_idx].item()
+
+    if best_score < SEUIL_CONFIANCE:
+        return "Désolé, je n'ai pas de réponse adaptée à votre question. Pouvez-vous reformuler ?"
+
+    intent = faq_intents[best_idx]
+    return INTENT_HANDLERS[intent](text)
+
+
 # ============================================================
 # Routes
 # ============================================================
+@app.route("/chat", methods=["POST"])
+def chat():
+    data = request.get_json(silent=True)
+    if not data or "message" not in data or not data["message"].strip():
+        return jsonify({"error": "Le champ 'message' est requis."}), 400
+
+    try:
+        reponse = get_chatbot_response(data["message"])
+        return jsonify({"response": reponse})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok", "sentiment_enabled": SENTIMENT_ENABLED, "reco_enabled": RECO_ENABLED})
